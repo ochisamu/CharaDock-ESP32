@@ -6,6 +6,7 @@
 #include <esp_camera.h>
 #include <esp_heap_caps.h>
 #include <human_face_detect_msr01.hpp>
+#include <human_face_detect_mnp01.hpp>
 #include <memory>
 
 #include <algorithm>
@@ -58,6 +59,7 @@ camera_config_t cameraConfig() {
 
 void captureTask(void *) {
   std::unique_ptr<HumanFaceDetectMSR01> detector;
+  std::unique_ptr<HumanFaceDetectMNP01> verifier;
   uint8_t consecutiveFaces = 0;
   while (requested.load()) {
       if (detectionPaused.load()) {
@@ -79,11 +81,17 @@ void captureTask(void *) {
           fresh = true;
           xSemaphoreGive(frameLock);
         } else {
-          if (!detector) detector = std::make_unique<HumanFaceDetectMSR01>(0.5F, 0.5F, 3, 0.2F);
-          const auto &faces = detector->infer(reinterpret_cast<uint16_t *>(frame->buf),
-                                               {static_cast<int>(kHeight), static_cast<int>(kWidth), 3});
+          if (!detector) {
+            // Preserve smaller faces in the proposal image; verify each proposal before using it.
+            detector = std::make_unique<HumanFaceDetectMSR01>(0.1F, 0.5F, 10, 0.4F);
+            verifier = std::make_unique<HumanFaceDetectMNP01>(0.5F, 0.3F, 5);
+          }
+          auto *rgb = reinterpret_cast<uint16_t *>(frame->buf);
+          const std::vector<int> shape{static_cast<int>(kHeight), static_cast<int>(kWidth), 3};
+          auto &candidates = detector->infer(rgb, shape);
+          const auto &faces = verifier->infer(rgb, shape, candidates);
           ++inferences;
-          int width = 54;
+          int width = 0;
           int center = kWidth / 2;
           int centerY = kHeight / 2;
           for (const auto &face : faces) {
@@ -92,7 +100,7 @@ void captureTask(void *) {
             center = (face.box[0] + face.box[2]) / 2;
             centerY = (face.box[1] + face.box[3]) / 2;
           }
-          if (width == 54) consecutiveFaces = 0;
+          if (!width) consecutiveFaces = 0;
           else if (consecutiveFaces == 1) {
             facePositionPacked.store(static_cast<uint32_t>(center) |
                                      (static_cast<uint32_t>(centerY) << 16));
@@ -114,6 +122,7 @@ void captureTask(void *) {
   requested.store(false);
   lastFaceAt.store(0);
   detector.reset();
+  verifier.reset();
   running.store(false);
   vTaskDelete(nullptr);
 }

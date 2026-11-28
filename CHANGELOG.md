@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.9.1 - 2026-11-28
+
+- StackChan K151 now verifies smaller face candidates with a second detector before using their center for tracking. Pair with CharaDock v0.9.1 for the desktop USB and speech playback updates.
+- Rebuild matching ATOM Echo and Waveshare RLCD 4.2 images for the release.
+
 ## 0.9.0 - 2026-11-18
 
 - Add StackChan K151 camera-assisted hands-free mode with on-device face detection and a display indicator for searching and detected states.
