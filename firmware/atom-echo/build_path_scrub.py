@@ -1,4 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
+import os
+import re
 from pathlib import Path
 
 Import("env")
@@ -25,3 +27,14 @@ for root in sorted(item for item in roots if item):
     ))
 
 env.Append(CCFLAGS=prefix_flags)
+
+firmware_version = os.environ.get(
+    "CHARADOCK_ATOM_FIRMWARE_VERSION", "0.10.0"
+)
+if not re.fullmatch(r"[0-9A-Za-z][0-9A-Za-z._-]{0,31}", firmware_version):
+    raise ValueError("invalid CHARADOCK_ATOM_FIRMWARE_VERSION")
+env.Append(
+    CPPDEFINES=[
+        ("CHARADOCK_ATOM_FIRMWARE_VERSION", f'\\"{firmware_version}\\"')
+    ]
+)

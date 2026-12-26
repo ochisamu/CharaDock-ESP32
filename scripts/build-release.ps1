@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 [CmdletBinding()]
 param(
-  [string]$Version = "0.7.1"
+  [string]$Version = "0.10.0"
 )
 
 $ErrorActionPreference = "Stop"
+if ($Version -notmatch "^[0-9A-Za-z][0-9A-Za-z._-]{0,31}$") { throw "Invalid firmware version." }
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $projectDir = Join-Path $repoRoot "firmware\atom-echo"
 $pio = Join-Path $env:USERPROFILE ".platformio\penv\Scripts\pio.exe"
@@ -39,9 +40,14 @@ foreach ($required in @($pio, $python, $esptool, $framework)) {
   }
 }
 
-Invoke-CheckedNative $pio @("run", "--project-dir", $projectDir, "--target", "clean")
-
-Invoke-CheckedNative $pio @("run", "--project-dir", $projectDir)
+$previousVersion = $env:CHARADOCK_ATOM_FIRMWARE_VERSION
+try {
+  $env:CHARADOCK_ATOM_FIRMWARE_VERSION = $Version
+  Invoke-CheckedNative $pio @("run", "--project-dir", $projectDir, "--target", "clean")
+  Invoke-CheckedNative $pio @("run", "--project-dir", $projectDir)
+} finally {
+  $env:CHARADOCK_ATOM_FIRMWARE_VERSION = $previousVersion
+}
 
 New-Item -ItemType Directory -Path $outputDir -Force | Out-Null
 Invoke-CheckedNative $python @($esptool, "--chip", "esp32", "merge_bin",
@@ -52,6 +58,7 @@ Invoke-CheckedNative $python @($esptool, "--chip", "esp32", "merge_bin",
   "0x10000", (Join-Path $buildDir "firmware.bin"))
 
 $binaryText = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($output))
+if (-not $binaryText.Contains($Version)) { throw "Release image does not contain the requested firmware version." }
 $privateRoots = @(
   [Environment]::GetFolderPath([Environment+SpecialFolder]::UserProfile),
   $repoRoot
