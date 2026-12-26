@@ -65,6 +65,7 @@ enum class FrameType : uint8_t {
   WifiStatus = 0x31,
   CaptureConfig = 0x32,
   CaptureStatus = 0x33,
+  CaptureControl = 0x69,
   Ack = 0x7e,
   Error = 0x7f,
 };
@@ -104,6 +105,8 @@ bool recording = false;
 bool handsFreeEnabled = false;
 bool handsFreeMonitoring = false;
 bool handsFreeButtonForced = false;
+uint16_t handsFreeSequence = 0;
+bool hostEndpoint = false;
 bool playing = false;
 bool speakerPrimed = false;
 size_t speakerPrebufferLength = 0;
@@ -406,7 +409,10 @@ void beginHandsFreeUtterance(bool forcedByButton = false) {
   handsFreeButtonForced = forcedByButton;
   handsFreeUtteranceStartedAt = millis();
   vadSilenceChunks = 0;
-  writeFrameTo(recordingTransport, FrameType::PttStart);
+  hostEndpoint = false;
+  const uint8_t origin = forcedByButton ? 1 : 4; // hands-free with sequenced host control
+  writeFrameTo(recordingTransport, FrameType::PttStart, &origin, 1);
+  handsFreeSequence = transmitSequence;
   for (size_t offset = 0; offset < vadPrerollLength; offset += kMicrophoneChunkBytes) {
     const size_t length = min(kMicrophoneChunkBytes, vadPrerollLength - offset);
     writeFrameTo(recordingTransport, FrameType::PcmChunk, vadPreroll + offset, static_cast<uint16_t>(length));
@@ -556,6 +562,16 @@ void handleHostFrame(Transport transport, FrameType type, uint16_t sequence, con
     case FrameType::WifiConfig:
       handleWifiConfig(transport, sequence, payload, payloadLength);
       break;
+    case FrameType::CaptureControl: {
+      if (transport == activeTransport && transport == recordingTransport &&
+          recording && handsFreeMonitoring && !handsFreeButtonForced && payloadLength == 3 &&
+          (payload[1] | (uint16_t(payload[2]) << 8)) == handsFreeSequence) {
+        if (payload[0] == 2) hostEndpoint = true;
+        if (payload[0] == 1 && hostEndpoint) stopRecording();
+      }
+      acknowledge(transport, type, sequence);
+      break;
+    }
     case FrameType::CaptureConfig: {
       if (transport != activeTransport || (payloadLength != 1 && payloadLength != 3) || payload[0] > 1) {
         acknowledge(transport, type, sequence);
@@ -869,7 +885,7 @@ void streamMicrophone() {
     if (rms >= continueThreshold) vadSilenceChunks = 0;
     else if (vadSilenceChunks < 255) ++vadSilenceChunks;
     sendVadStatus(rms, startThreshold, continueThreshold);
-    if (vadSilenceChunks >= kVadSilenceEndChunks
+    if (vadSilenceChunks >= (hostEndpoint ? 70 : kVadSilenceEndChunks)
         || millis() - handsFreeUtteranceStartedAt >= kHandsFreeMaximumUtteranceMs) {
       stopRecording();
     }

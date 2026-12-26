@@ -7,11 +7,12 @@ CharaDock ESP32 firmware depends on separately distributed third-party libraries
 | Dependency | Pinned version | License | Purpose |
 | --- | --- | --- | --- |
 | M5Stack StackChan-BSP | commit `8d4d6fc3b7a6be379c6317c45a02a30bff8c492e` | MIT | K151 body, touch, servos, RGB, battery |
-| M5Unified | 0.2.21 | MIT | CoreS3 display, audio, touch, power |
-| M5GFX | 0.2.28 | MIT | Display rendering |
+| M5Unified | 0.2.23 | MIT | CoreS3 display, audio, touch, power |
+| M5GFX | 0.2.30 (commit `b863d50dd3ca57b65c61a468001925fee70b3e05`) | MIT | Display rendering |
 | ArduinoJson | 7.4.3 | MIT | Bounded capability/configuration JSON |
+| [IRremoteESP8266](https://github.com/crankyoldgit/IRremoteESP8266/tree/v2.9.0) | 2.9.0 | [LGPL 2.1](https://github.com/crankyoldgit/IRremoteESP8266/blob/v2.9.0/LICENSE.txt) | Raw infrared replay |
 
-StackChan-BSP declares optional IRremoteESP8266 and M5Unit-NFC dependencies. CharaDock's MVP does not use or link those features; they are explicitly ignored in `platformio.ini`.
+The optional M5Unit-NFC dependency is excluded in `platformio.ini`.
 
 The StackChan target does not vendor third-party source or character artwork. PlatformIO resolves its linked dependencies during a source build.
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.10.0 - 2026-12-26
+
+- Support desktop-assisted end-of-turn detection with CharaDock v0.10.0. Add sequenced recording controls for ATOM Echo and Waveshare RLCD 4.2.
+- Start a conversation with a head tap on StackChan K151 or hold to talk. Add character-specific faces and infrared remote learning and playback.
+- Pin the M5GFX source for reproducible StackChan builds.
+
 ## 0.9.1 - 2026-11-28
 
 - StackChan K151 now verifies smaller face candidates with a second detector before using their center for tracking. Pair with CharaDock v0.9.1 for the desktop USB and speech playback updates.

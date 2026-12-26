@@ -33,6 +33,7 @@ enum class FrameType : uint8_t {
   WifiStatus = 0x31,
   CaptureConfig = 0x32,
   CaptureStatus = 0x33,
+  CaptureControl = 0x69,
   TimeSync = 0x34,
   CharacterChanged = 0x40,
   PresentationConfig = 0x41,

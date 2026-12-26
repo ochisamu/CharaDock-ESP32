@@ -13,6 +13,7 @@
 #include "charadock/idle_backlight.hpp"
 #include "charadock/hands_free_voice.hpp"
 #include "charadock/hardware.hpp"
+#include "charadock/head_touch.hpp"
 
 #include "charadock/mouth_envelope.hpp"
 #include "charadock/head_gesture.hpp"
@@ -839,7 +840,24 @@ static void faceDetectionBadgeUsesCurrentModeAndFacePresence() {
   }
 }
 
+void headTapAndSpeakerGuard() {
+  charadock::HeadTouch pad;
+  auto sample = [&](uint32_t time, uint8_t strength, bool speaking = false) {
+    return pad.pressed = pad.sample(time, strength, speaking);
+  };
+  assert(!sample(100, 1) && !sample(106, 0)); // isolated spike
+  assert(!sample(200, 1) && sample(215, 1)); // short press
+  assert(sample(230, 0) && sample(245, 1));  // bounce
+  assert(sample(250, 0) && !sample(285, 0));
+  assert(!sample(300, 1, true) && !sample(1400, 1, true));
+  assert(!sample(1500, 2, true) && !sample(2099, 2, true));
+  assert(sample(2100, 2, true));
+  assert(sample(2200, 0) && !sample(2240, 0));
+  assert(!sample(0xfffffff9u, 2) && sample(8, 2));
+}
+
 int main() {
+  headTapAndSpeakerGuard();
   faceDetectionBadgeUsesCurrentModeAndFacePresence();
   stagesOneCompletePhraseWithoutReplacingCurrentAudio();
   handsFreeRearmKeepsItsNoiseFloor();

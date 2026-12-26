@@ -163,4 +163,4 @@ PYTHONDONTWRITEBYTECODE=1 python3 \
 
 ## Third-party software
 
-The firmware links M5Stack StackChan-BSP, M5Unified, M5GFX, and ArduinoJson. The BSP also declares IR and NFC libraries that this MVP explicitly excludes from linking. Exact versions or commits are pinned in `platformio.ini`; see the repository `THIRD_PARTY_NOTICES.md` before redistribution.
+The firmware links M5Stack StackChan-BSP, M5Unified, M5GFX, ArduinoJson and IRremoteESP8266. The build excludes the optional NFC library. See `platformio.ini` for pinned versions and `THIRD_PARTY_NOTICES.md` for the dependency licenses.

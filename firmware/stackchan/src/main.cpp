@@ -18,10 +18,13 @@
 #include "charadock/face_tracking.hpp"
 #include "charadock/frame_dispatcher.hpp"
 #include "charadock/hardware.hpp"
+#include "charadock/head_touch.hpp"
 #include "charadock/hands_free_voice.hpp"
 #include "charadock/idle_backlight.hpp"
 #include "charadock/mouth_envelope.hpp"
 #include "charadock/native_face.hpp"
+#include "charadock/infrared.hpp"
+static charadock::Infrared infrared;
 #include "charadock/portrait_cache.hpp"
 #include "charadock/presentation.hpp"
 #include "charadock/quick_settings.hpp"
@@ -60,7 +63,10 @@ std::atomic<LoopPhase> loopPhase{LoopPhase::Input};
 int recoveredLoopPhase = -1;
 
 void recoverStalledLoop(void *) {
-  if (millis() - lastLoopAt.load() < kLoopTimeoutMs) return;
+  // Snapshot first. The other core may refresh the timestamp on a tick
+  // boundary, which would underflow an unsigned now - future calculation.
+  const uint32_t last = lastLoopAt.load();
+  if (millis() - last < kLoopTimeoutMs) return;
   loopRecovery.phase = static_cast<uint8_t>(loopPhase.load());
   loopRecovery.magic = kLoopRecoveryMagic;
   esp_restart();
@@ -122,11 +128,11 @@ String consoleLine;
 String deviceId;
 uint8_t *portraitSlots[2] = {nullptr, nullptr};
 int16_t *audioRingStorage = nullptr;
-bool touchWasPressed = false;
-bool rawTouchPressed = false;
-uint32_t rawTouchChangedAt = 0;
+charadock::HeadTouch headTouch;
 bool pttStarted = false;
 bool touchInterruptedPlayback = false;
+bool tapArmed = false;
+bool finishingTap = false;
 uint32_t touchStartedAt = 0;
 charadock::Expression expressionBeforeTouch = charadock::Expression::Neutral;
 bool envelopePreviewActive = false;
@@ -278,6 +284,8 @@ void waitForQuietBeforeCapture() {
 
 void stopCapture(bool complete) {
   const bool wasActive = captureActive;
+  const bool wasArmed = tapArmed;
+  tapArmed = false;
   const bool submit = wasActive && complete && hostConnected();
   if (submit && !automaticCapture) sendCompletedMicBlocks();
   captureActive = false;
@@ -293,7 +301,7 @@ void stopCapture(bool complete) {
   if (submit) {
     const bool sent = activeTransport().send(charadock::protocol::FrameType::PttEnd, ++eventSequence);
     presentation.setState(sent && acceptedCapture ? charadock::DeviceState::Thinking : charadock::DeviceState::Idle, millis());
-  } else if (wasActive) {
+  } else if (wasActive || wasArmed) {
     presentation.setState(charadock::DeviceState::Idle, millis());
   }
   acceptedCapture = false;
@@ -319,7 +327,7 @@ void interruptConversation(bool notify = true, InterruptReason reason = Interrup
   }
   if (face) face->setCaption("CharaDock", "");
 }
-void startCapture() {
+void startCapture(bool tap = false) {
   if (privacyMuted || !hostConnected() || !microphoneEnabled) return;
   // Touch-down already interrupted any prior reply. A second asynchronous
   // host Interrupt adjacent to PttStart could cancel this new capture.
@@ -328,13 +336,16 @@ void startCapture() {
     presentation.setState(charadock::DeviceState::Error, millis());
     return;
   }
+  // Tap starts the PCM stream immediately. PC Silero owns the endpoint.
+  // Never calibrate the ambient floor on the user's first syllables.
   micMonitoring = true;
-  acceptedCapture = true;
+  tapArmed = tap;
+  acceptedCapture = !tap;
   captureActive = true;
   captureStartedAt = millis();
   presentation.setState(charadock::DeviceState::Listening, millis());
-  const uint8_t manual = 1;
-  if (!activeTransport().send(charadock::protocol::FrameType::PttStart, ++eventSequence, &manual, 1))
+  const uint8_t origin = tap ? 3 : 1;
+  if (!activeTransport().send(charadock::protocol::FrameType::PttStart, ++eventSequence, &origin, 1))
     stopCapture(false);
 }
 void updateCapture() {
@@ -350,7 +361,7 @@ void updateCapture() {
   // neither consumes frames nor reinitializes the shared I2C bus.
   const bool detectionWanted = hostConnected() && (cameraCapture || scanForTracking);
   const bool pauseDetection = captureActive || state != charadock::DeviceState::Idle ||
-      touchWasPressed || audioPlayback.active() || stagedPlayback.active() || hardware.speakerStreamOpen();
+      headTouch.pressed || audioPlayback.active() || stagedPlayback.active() || hardware.speakerStreamOpen();
   if (cameraPreview.detecting()) {
     if (detectionWanted) cameraPreview.setDetectionPaused(pauseDetection);
     else cameraPreview.stop();
@@ -362,7 +373,7 @@ void updateCapture() {
     loopPhase.store(LoopPhase::Capture);
   }
   if (!cameraPreview.active() && !micMonitoring && (captureMode() == 1 || cameraCapture) && hostConnected() &&
-      !touchWasPressed && !audioPlayback.active() && !stagedPlayback.active() && !hardware.speakerStreamOpen() &&
+      !headTouch.pressed && !audioPlayback.active() && !stagedPlayback.active() && !hardware.speakerStreamOpen() &&
       canListen && now - micStoppedAt >= 240) {
     loopPhase.store(LoopPhase::MicrophoneStart);
     if (M5.Mic.begin()) {
@@ -376,6 +387,10 @@ void updateCapture() {
   if (!micMonitoring) return;
   if (!hostConnected()) {
     stopCapture(false);
+    return;
+  }
+  if (tapArmed && !acceptedCapture && now - captureStartedAt >= 5000) {
+    stopCapture(true);
     return;
   }
   if (captureActive && now - captureStartedAt >= (automaticCapture ? 18000u : 29500u)) {
@@ -429,6 +444,12 @@ void sendHello(charadock::UsbTransport &target, uint16_t sequence,
   doc["capabilities"]["audio"]["handsFree"] = true;
   doc["capabilities"]["audio"]["captureAbort"] = true;
   doc["capabilities"]["audio"]["captureFinalize"] = true;
+  doc["capabilities"]["infrared"]["raw38kHz"] = true;
+  doc["capabilities"]["infrared"]["opticalCheck"] = true;
+  doc["capabilities"]["infrared"]["bootId"] = infrared.bootId();
+  doc["capabilities"]["audio"]["headTapToTalk"] = true;
+  doc["capabilities"]["audio"]["tapHostVad"] = true;
+  doc["capabilities"]["audio"]["usbBufferedAdpcm"] = true;
   doc["capabilities"]["audio"]["captureControlFrame"] = 0x69;
   doc["capabilities"]["audio"]["maxPrebufferMs"] = charadock::PcmPlaybackBuffer::kMaximumPrebufferMs;
   doc["capabilities"]["audio"]["playbackDiagnostics"] = true;
@@ -910,6 +931,25 @@ void handleConnectedFrame(const charadock::protocol::Frame &frame, bool network)
   if (frame.type == FrameType::DeviceHello || frame.type == FrameType::Capabilities) {
     sendHello(target, frame.sequence, frame.type); return;
   }
+  const auto opcode = static_cast<uint8_t>(frame.type);
+  if (opcode == 0x74) {
+    if (!frame.payload.empty()) { reply(false); return; }
+    const uint8_t status[] = {infrared.opticalCheck(), static_cast<uint8_t>(M5.Power.getExtOutput())};
+    target.send(frame.type, frame.sequence, status, sizeof(status)); return;
+  }
+  if (opcode == 0x75) { reply(infrared.transmitOnce(frame.payload)); return; }
+  if (opcode >= 0x70 && opcode <= 0x73) {
+    if (opcode == 0x73) { reply(infrared.transmit(frame.payload)); return; }
+    if (frame.payload.size() != 2) { reply(false); return; }
+    const uint16_t token = frame.payload[0] | (frame.payload[1] << 8);
+    if (opcode == 0x70) { reply(infrared.begin(token, network)); return; }
+    if (!infrared.owns(token, network)) { reply(false); return; }
+    if (opcode == 0x72) { infrared.cancel(); reply(true); return; }
+    infrared.update();
+    const auto &data = infrared.result();
+    target.send(frame.type, frame.sequence, data.data(), data.size());
+    return;
+  }
   if (frame.type == FrameType::WifiConfig) {
     const char *error = "";
     reply(!network && wifi.provision(frame.payload.data(), frame.payload.size(), error));
@@ -1074,6 +1114,7 @@ void handleConnectedFrame(const charadock::protocol::Frame &frame, bool network)
     JsonDocument scene;
     if (frame.payload.size() > 1024 || deserializeJson(scene, frame.payload.data(), frame.payload.size()) ||
         !scene["caption"].is<const char *>() || !scene["name"].is<const char *>()) { reply(false); return; }
+    if (face) face->setCharacter(scene["characterId"] | "");
     if (face && face->setCaption(scene["name"].as<const char *>(), scene["caption"].as<const char *>()))
       idleBacklight.noteActivity(millis());
     reply(true); return;
@@ -1211,9 +1252,7 @@ void pollSerialInput() {
     // Keep the binary stream parser across reads. Recover a valid retry
     // after a short/truncated frame without interpreting PCM as console text.
     static uint8_t bytes[charadock::protocol::kHeaderBytes + charadock::protocol::kMaximumPayloadBytes];
-    size_t count = 0;
-    while (count < sizeof(bytes) && Serial.available())
-      bytes[count++] = static_cast<uint8_t>(Serial.read());
+    const size_t count = Serial.read(bytes, sizeof(bytes));
     if (!count) return;
     const auto rejected = usbFrameStream.rejectedFrames();
     const auto frames = usbFrameStream.push(bytes, count);
@@ -1393,7 +1432,7 @@ void updateFaceTracking(uint32_t now) {
     return;
   }
   const bool idle = presentation.snapshot().state == charadock::DeviceState::Idle &&
-      !touchWasPressed && !rawTouchPressed && !captureActive && !audioPlayback.active() &&
+      !headTouch.pressed && !headTouch.raw && !captureActive && !audioPlayback.active() &&
       !hardware.speakerPlaying() && !gestures.busy();
   if (!idle) return;
   int x = 0, y = 0;
@@ -1492,16 +1531,17 @@ void handleTouch() {
       state == charadock::DeviceState::Thinking;
   // A weak pad signal can persist during speaker playback. Require a firm
   // reading throughout the debounce interval before interrupting a reply.
-  const bool firmRequired = conversationActive && !touchWasPressed;
-  const bool rawTouched = hardware.headTouched() &&
-      (!firmRequired || hardware.headTouchStrength() >= 2);
-  if (rawTouched != rawTouchPressed) {
-    rawTouchPressed = rawTouched;
-    rawTouchChangedAt = now;
+  const bool touched = headTouch.sample(now, hardware.headTouchStrength(), conversationActive);
+  if (touched && !headTouch.pressed && tapArmed && !conversationActive) {
+    finishingTap = true;
+    stopCapture(captureActive);
   }
-  const uint32_t debounceMs = rawTouched && firmRequired ? 600u : 45u;
-  const bool touched = now - rawTouchChangedAt >= debounceMs ? rawTouchPressed : touchWasPressed;
-  if (touched && !touchWasPressed) {
+  if (finishingTap) {
+    headTouch.pressed = touched;
+    if (!touched) finishingTap = false;
+    return;
+  }
+  if (touched && !headTouch.pressed) {
     waitingForQuiet = false;
     quietToRearm = 0;
     cameraPreview.pauseForConversation();
@@ -1510,7 +1550,7 @@ void handleTouch() {
       else stopCapture(false);
     }
     cancelConversationGesture();
-    touchStartedAt = rawTouchChangedAt;
+    touchStartedAt = headTouch.changedAt;
     pttStarted = false;
     touchInterruptedPlayback = false;
     expressionBeforeTouch = presentation.snapshot().expression;
@@ -1529,12 +1569,12 @@ void handleTouch() {
     }
     presentation.setExpression(charadock::Expression::Listening);
   }
-  if (touched && rawTouchPressed && !pttStarted && microphoneEnabled && now - touchStartedAt >= kLongPressMs) {
+  if (touched && headTouch.raw && !pttStarted && microphoneEnabled && now - touchStartedAt >= kLongPressMs) {
     pttStarted = true;
     if (!usbReady) Serial.println("event ptt-start");
     startCapture();
   }
-  if (!touched && touchWasPressed) {
+  if (!touched && headTouch.pressed) {
     if (pttStarted) {
       if (!usbReady) Serial.println("event ptt-end");
       const bool wasCapturing = captureActive;
@@ -1546,10 +1586,10 @@ void handleTouch() {
       presentation.setExpression(charadock::Expression::Neutral);
     } else {
       presentation.setExpression(expressionBeforeTouch);
-      if (!usbReady) Serial.println("event touch");
+      startCapture(true);
     }
   }
-  touchWasPressed = touched;
+  headTouch.pressed = touched;
 }
 
 } // namespace
@@ -1599,6 +1639,7 @@ void setup() {
 }
 
 void loop() {
+  infrared.update();
   const uint32_t now = millis();
   lastLoopAt.store(now);
   if (audioPlayback.active() || hardware.speakerStreamOpen()) updateAudioPlayback(now);
@@ -1670,7 +1711,7 @@ void loop() {
     previewFromSettings = false;
   }
   const uint8_t brightness = idleBacklight.update(displayNow,
-      touchWasPressed || captureActive || audioPlayback.active() || conversationActive ||
+      headTouch.pressed || captureActive || audioPlayback.active() || conversationActive ||
       cameraPreview.active() || quickSettingsOpen);
   if (cameraPreview.active()) {
     cameraPreview.draw();
@@ -1692,5 +1733,5 @@ void loop() {
       face->render(snapshot, now, (micMonitoring || audiblePlayback) ? 80 : 33);
   }
   hardware.setBacklight(brightness);
-  delay(5);
+  delay(usbReady && (audioPlayback.active() || stagedPlayback.active()) ? 1 : 5);
 }

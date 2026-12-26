@@ -40,10 +40,11 @@ void NativeFaceRenderer::render(const PresentationSnapshot &snapshot,
   const uint16_t accent = rgb565(snapshot.theme.accent);
   canvas_.fillScreen(background);
   const bool warm = snapshot.listeningToVoice || snapshot.expression == Expression::Happy;
-  const uint16_t cheek = blend565(background, accent, warm ? 182 : 110);
-  canvas_.fillEllipse(kLeftEyeX - 29 + snapshot.faceX, 130 + snapshot.faceY, 11, 4, cheek);
-  canvas_.fillEllipse(kRightEyeX + 29 + snapshot.faceX, 130 + snapshot.faceY, 11, 4, cheek);
-  drawEyes(snapshot, foreground, background);
+  const uint16_t tint = signature_.tint ? rgb565(signature_.tint) : accent;
+  const uint16_t cheek = blend565(background, tint, warm ? 182 : 110);
+  for (int x : {kLeftEyeX - 29, kRightEyeX + 29})
+    canvas_.fillEllipse(x + snapshot.faceX, 130 + snapshot.faceY, signature_.cheekWidth, signature_.cheekHeight, cheek);
+  drawEyes(snapshot, signature_.tint ? blend565(foreground, tint, 52) : foreground, background);
   drawMouth(snapshot, foreground, background);
   drawStatus(snapshot, nowMs, foreground, accent);
   canvas_.pushSprite(0, 0);
@@ -169,7 +170,7 @@ void NativeFaceRenderer::drawEyes(const PresentationSnapshot &snapshot,
   const int32_t height = snapshot.expression == Expression::Surprised ? 23 :
                          snapshot.listeningToVoice || snapshot.speakingWithEmphasis ? 21 : 19;
   for (const int32_t x : {kLeftEyeX, kRightEyeX}) {
-    canvas_.fillEllipse(x + gazeX, kEyeY + gazeY, 17, height, foreground);
+    canvas_.fillEllipse(x + gazeX, kEyeY + gazeY, signature_.eyeWidth, height, foreground);
     if (snapshot.speakingWithEmphasis)
       canvas_.fillEllipse(x + gazeX, kEyeY + gazeY - 29, 8, 2, foreground);
   }

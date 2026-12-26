@@ -23,8 +23,9 @@ model, dictionary, or cloud credential is stored by this firmware.
   The microphone pauses during playback.
 - GPT-Live uses streaming playback and normal TTS preloads complete segments.
   Compatible Wi-Fi connections use independently decodable IMA ADPCM chunks
-  and bounded batches that fit in the advertised device buffer. USB playback
-  keeps PCM16. Complete TTS segments may stage one following phrase in a
+  and bounded batches that fit in the advertised device buffer. For USB, the host uses IMA ADPCM only for complete segments when
+  the device advertises `usbBufferedAdpcm`, staging and a sufficient chunk
+  limit. Streaming and legacy USB playback use PCM16. Complete TTS segments may stage one following phrase in a
   separate buffer while the speaker plays. A rejected upload can fall back
   to normal playback, and an interruption clears both buffers.
 - The animated native face handles normal conversations. The optional
@@ -128,6 +129,29 @@ python3 firmware/stackchan/test/audio_tool_test.py
 
 The CharaDock PC repository adds StackChan serial/Wi-Fi tests with simulated
 devices, RGB565 validation and buffer-full/cancellation tests.
+
+## Learned infrared controls
+
+K151 learns 38 kHz envelopes using RMT on GPIO10 and transmits on GPIO5 with
+IRremoteESP8266, matching the M5Stack BSP transmitter example. Point the top
+IR window toward the handset when learning and toward the appliance to send.
+A successful acknowledgement reports emission, not the state of the appliance.
+
+| Command | Payload and result |
+| --- | --- |
+| 0x70 / 0x72 | Begin / cancel. Two-byte little-endian nonzero learning token, bound to USB or authenticated Wi-Fi. Learning expires in 15 seconds. |
+| 0x71 | Read with the same token. The retained response contains status (0 waiting, 1 captured, 2 timeout, 3 invalid) followed, on success, by alternating mark/space durations in 16-bit little-endian microseconds. |
+| 0x73 | Raw replay for older hosts. Do not retry after an uncertain ACK. |
+| 0x74 | Optical diagnostic. Send a short non-appliance envelope and compare the separate receiver's reading. Response bytes indicate match (0 missing, 1 matched, 2 busy/unavailable) and PMIC bus output enable. |
+| 0x75 | Replay with a boot nonce and request ID (4 + 8 bytes little-endian) before durations. Retries within that boot acknowledge cached sends. |
+
+With `tapHostVad` and `captureFinalize`, releasing a short tap immediately sends
+PttStart (one byte, 3) and PCM to the PC. Use a host that understands this
+origin. The host runs Silero, acknowledges speech with the listening state,
+and requests completion with 0x69 payload 1 after silence. A second tap
+ends capture locally. Without acknowledgement, the device stops after five
+seconds. Holding the head retains push-to-talk (origin 1, ends on release).
+Native faces use the optional scene characterId for subtle eye and cheek variations.
 
 ## Release verification on K151
 

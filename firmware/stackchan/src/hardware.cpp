@@ -13,6 +13,7 @@ namespace charadock {
 
 void HardwareController::begin() {
   M5StackChan.begin();
+  M5StackChan.TouchSensor.setResponseCycles(0); // Two hardware scans for a quick tap.
   setBacklight(IdleBacklight::kActiveBrightness);
   // The BSP's idle check queries the servo bus even after torque has been
   // released. Skip those queries completely when the servo rail is off.

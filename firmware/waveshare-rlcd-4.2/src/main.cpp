@@ -110,6 +110,8 @@ bool recording = false;
 bool meetingMuted = false;
 bool pendingVoiceCandidate = false;
 bool forcedHandsFreeRecording = false;
+uint16_t handsFreeSequence = 0;
+bool hostEndpoint = false;
 uint8_t microphoneBuffer[kMicrophoneChunkBytes] = {};
 uint8_t vadPreroll[kVadPrerollBytes] = {};
 size_t vadPrerollLength = 0;
@@ -491,7 +493,11 @@ void beginDetectedUtterance() {
   if (!pendingVoiceCandidate) noteMeaningfulActivity();
   utteranceStartedAtMs = millis();
   vadSilenceChunks = 0;
-  sendTo(captureLink, charadock::protocol::FrameType::PttStart);
+  hostEndpoint = false;
+  const uint8_t origin = pendingVoiceCandidate ? 4 : 1;
+  handsFreeSequence = nextSequence();
+  transportFor(captureLink).send(charadock::protocol::FrameType::PttStart,
+                                 handsFreeSequence, &origin, 1);
   for (size_t offset = 0; offset < vadPrerollLength;
        offset += kMicrophoneChunkBytes) {
     const size_t length =
@@ -562,7 +568,7 @@ void streamMicrophone() {
     vadSilenceChunks = rms < voiceContinueThreshold()
                            ? static_cast<uint8_t>(vadSilenceChunks + 1)
                            : 0;
-    if (vadSilenceChunks >= kVadSilenceEndChunks ||
+    if (vadSilenceChunks >= (hostEndpoint ? 70 : kVadSilenceEndChunks) ||
         millis() - utteranceStartedAtMs >= kHandsFreeMaximumUtteranceMs) {
       const bool unconfirmed = pendingVoiceCandidate;
       stopCapture(true);
@@ -897,6 +903,21 @@ void handleProtocolFrame(const charadock::protocol::Frame &frame, Link link) {
 
   if (link != activeLink) {
     transport.respond(frame, FrameApplyOutcome{});
+    return;
+  }
+  if (frame.type == charadock::protocol::FrameType::CaptureControl) {
+    // Ignore late commands after a hardware timeout or transport change.
+    if (recording && captureLink == link && captureMode == CaptureMode::HandsFree &&
+        !forcedHandsFreeRecording && frame.payload.size() == 3 &&
+        (frame.payload[1] | (uint16_t(frame.payload[2]) << 8)) == handsFreeSequence) {
+      if (frame.payload[0] == 2) hostEndpoint = true;
+      if (frame.payload[0] == 1 && hostEndpoint) {
+        stopCapture(true);
+        scene.updateState(DeviceState::Thinking);
+        requestRender();
+      }
+    }
+    transport.respond(frame, appliedOutcome());
     return;
   }
   if (frame.type == charadock::protocol::FrameType::AudioStatus) {

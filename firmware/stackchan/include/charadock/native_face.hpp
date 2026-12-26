@@ -4,6 +4,7 @@
 #include <M5Unified.hpp>
 
 #include "charadock/presentation.hpp"
+#include "charadock/face_signature.hpp"
 
 namespace charadock {
 
@@ -21,6 +22,7 @@ public:
                            bool trackingAvailable, const char *cameraStatus, bool cameraAvailable);
   bool ready() const;
   bool setCaption(const char *name, const char *caption);
+  void setCharacter(const char *id) { signature_ = faceSignature(id ? id : ""); }
   bool writeSnapshot(Stream &output);
 
 private:
@@ -38,6 +40,7 @@ private:
   bool ready_ = false;
   uint32_t lastFrameAt_ = 0;
   String name_, caption_;
+  FaceSignature signature_ = faceSignature("");
 };
 
 } // namespace charadock
